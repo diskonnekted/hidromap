@@ -4,7 +4,7 @@ WebGIS 3D untuk pemetaan risiko banjir di **Kabupaten Banjarnegara, Jawa Tengah*
 
 Seluruh stack dirancang **nol biaya berlangganan**: basemap vektor dari OpenFreeMap, tile data di-generate sendiri dan disajikan sebagai file statis (PMTiles + PNG). Tidak ada Mapbox token, tidak ada Google Maps billing.
 
-> Status: prototipe kerja. Data hidrologi sudah nyata (BPDAS/BBWS), sedangkan dua layer genangan masih **proksi** — lihat [Batasan & kejujuran data](#batasan--kejujuran-data).
+> Status: prototipe kerja. Data hidrologi berasal dari BPDAS/BBWS; dua layer genangan (JRC Global Surface Water dan frekuensi Sentinel-1) diambil dari Google Earth Engine. Batasan tiap sumber ada di [Batasan & kejujuran data](#batasan--kejujuran-data).
 
 ---
 
@@ -19,6 +19,7 @@ Seluruh stack dirancang **nol biaya berlangganan**: basemap vektor dari OpenFree
 - [REST API](#rest-api)
 - [Pipeline data & tile](#pipeline-data--tile)
 - [Terrain 3D (terrain-RGB)](#terrain-3d-terrain-rgb)
+- [Data genangan satelit](#data-genangan-satelit)
 - [Catatan implementasi peta](#catatan-implementasi-peta)
 - [Batasan & kejujuran data](#batasan--kejujuran-data)
 - [Pemecahan masalah](#pemecahan-masalah)
@@ -57,6 +58,7 @@ Seluruh stack dirancang **nol biaya berlangganan**: basemap vektor dari OpenFree
 | Styling | Tailwind CSS |
 | Basemap | OpenFreeMap `planet` (vektor, tanpa token) |
 | Pengolahan raster | Python + Pillow + NumPy |
+| Sumber genangan satelit | Google Earth Engine (`earthengine-api`) |
 | Pembuatan PMTiles | [tippecanoe](https://github.com/felt/tippecanoe) |
 
 ## Menjalankan secara lokal
@@ -189,6 +191,33 @@ Aturan yang **wajib** diikuti saat men-generate ulang:
 
 Uji regresi: gabungkan mosaic, erode mask 5 px, lalu bandingkan persentil 99,9 dan nilai maksimum `|Δz|` di pita tepi terhadap interior. Pita tepi harus **lebih halus** daripada interior. Selain itu pastikan tidak ada satu pun pixel hitam di seluruh tile.
 
+## Data genangan satelit
+
+Layer `hist_flood` dan `s1_freq` diambil dari **Google Earth Engine**, bukan diturunkan dari DEM. Butuh project Cloud yang terdaftar di GEE dan kredensial `earthengine-api`:
+
+```bash
+export EE_PROJECT=<project-terdaftar>
+python3 /tmp/gee_fetch.py hist_flood   # JRC/GSW1_4 -> occurrence
+python3 /tmp/gee_s1_raw.py s1_freq     # COPERNICUS/S1_GRD -> frekuensi
+```
+
+Sumbernya:
+
+| Layer | Aset GEE | Arti |
+|---|---|---|
+| `hist_flood` | `JRC/GSW1_4/GlobalSurfaceWater` band `occurrence` | persen waktu pixel tergenang, 1984–2021, Landsat |
+| `s1_freq` | `COPERNICUS/S1_GRD` VV, IW, 2019–2025 (523 scene) | persen observasi yang lebih gelap ≥3 dB dari median temporal pixel itu |
+
+Catatan yang menentukan hasilnya:
+
+- **Unduhan wajib memakai `region` atau `dimensions` bersama `crsTransform`.** Tanpa `dimensions`, `crsTransform` saja menghasilkan gambar 1×1 — bukan error, jadi mudah terlewat.
+- **Format `NPY` lebih andal daripada `GEO_TIFF`** untuk band float; GEO_TIFF sempat terbaca sebagai nilai tak wajar (−1,8e34).
+- **Ambang absolut tidak bisa dipakai** di wilayah ini: persentil-1 dari VV median hanya −11,3 dB, jauh di atas −16 dB yang lazim, sehingga hampir tak ada pixel terdeteksi. Deteksi perubahan relatif menghasilkan sebaran yang wajar (maks 44,8%, p99 31%).
+- **`focal_min` di GEE mahal.** Mask HAND di GEE membuat task berjalan >3 jam; menghitung relief secara lokal dari DEM dan menerapkan mask setelah unduhan menyelesaikan hal yang sama dalam menit.
+- Ekspor berat dimaterialkan dulu ke EE asset (`projects/<project>/assets/hidromap/...`) lalu diunduh per petak; `getDownloadURL` langsung akan timeout.
+
+Raster → PNG memakai `gee_tiles.py`, dengan palet bertingkat (cyan→ungu untuk historis, kuning→merah untuk frekuensi) dan aturan padding yang sama dengan terrain. Rinciannya, termasuk jebakan tiap langkah, ada di [docs/GEE_DATA_SOURCES.md](docs/GEE_DATA_SOURCES.md).
+
 ## Catatan implementasi peta
 
 Beberapa jebakan yang sudah ditangani dan sebaiknya tidak diubah tanpa alasan:
@@ -199,7 +228,9 @@ Beberapa jebakan yang sudah ditangani dan sebaiknya tidak diubah tanpa alasan:
 
 ## Batasan & kejujuran data
 
-- `hist_flood` dan `s1_freq` adalah **proksi** yang diturunkan dari DEM + HAND, bukan raster Sentinel-1 asli. Raster Sentinel-1 belum tersedia di mesin build, jadi angkanya jangan dikutip sebagai hasil observasi satelit.
+- `hist_flood` dan `s1_freq` kini berasal dari **observasi satelit nyata** lewat Google Earth Engine (lihat [Data genangan satelit](#data-genangan-satelit)). Sebelumnya keduanya proksi turunan DEM + HAND.
+- `s1_freq` tetap bukan peta banjir terkalibrasi: ambangnya deteksi perubahan 3 dB terhadap median temporal pixel itu sendiri, dan mask dataran rendah memakai relief kasar (bukan HAND hidrologis hasil BFS). Anggap sebagai indikator kecenderungan, bukan tinggi genangan.
+- `hist_flood` mencatat **semua** air permukaan 1984–2021, jadi waduk, kolam, dan sungai permanen ikut muncul — bukan khusus banjir.
 - KRB berasal dari data kawasan rawan banjir yang tersedia, belum melalui validasi lapangan.
 - `buildings.pmtiles` sudah dibangun tetapi belum dipakai layer mana pun.
 - Pencarian hanya menjangkau wilayah administratif, belum alamat atau titik kritis.
