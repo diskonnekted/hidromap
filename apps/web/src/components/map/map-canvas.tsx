@@ -50,6 +50,82 @@ function sourceForLayer(layer: MapLayer) {
   };
 }
 
+/** Layer vektor yang dirender sebagai garis (bukan poligon fill). */
+function isLineLayer(layer: MapLayer): boolean {
+  return (
+    layer.id === "hydro_sungai" ||
+    layer.source_layer === "rivers" ||
+    layer.id === "admin_kec" ||
+    layer.id === "admin_desa" ||
+    layer.id === "pola_ruang" ||
+    layer.id === "jalan" ||
+    layer.source_layer === "roads"
+  );
+}
+
+/**
+ * Warna garis per jenis layer: sungai biru, admin coklat, RTRW ungu, jalan merah
+ * (berjenjang menurut NAMOBJ: Tol/Arteri/Kolektor/Lokal/KA).
+ */
+function lineColorFor(layer: MapLayer): unknown {
+  if (layer.id === "admin_kec" || layer.id === "admin_desa") return "#b45309";
+  if (layer.id === "pola_ruang") return "#7c3aed";
+  if (layer.id === "jalan" || layer.source_layer === "roads")
+    return [
+      "match",
+      ["get", "NAMOBJ"],
+      "Jalan Tol",
+      "#b91c1c",
+      "Jalan Arteri Primer",
+      "#dc2626",
+      "Jalan Kolektor Primer",
+      "#ea580c",
+      "Jaringan Jalur Kereta Api Antarkota",
+      "#475569",
+      "#f97316",
+    ];
+  return "#2563eb";
+}
+
+/** Lebar garis; jalan menebal seiring zoom dan menurut kelas NAMOBJ. */
+function lineWidthFor(layer: MapLayer): unknown {
+  if (layer.id === "jalan" || layer.source_layer === "roads")
+    return [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      9,
+      [
+        "match",
+        ["get", "NAMOBJ"],
+        "Jalan Tol",
+        1.4,
+        "Jalan Arteri Primer",
+        1.2,
+        "Jalan Kolektor Primer",
+        1.0,
+        "Jaringan Jalur Kereta Api Antarkota",
+        0.8,
+        0.8,
+      ],
+      14,
+      [
+        "match",
+        ["get", "NAMOBJ"],
+        "Jalan Tol",
+        3.2,
+        "Jalan Arteri Primer",
+        2.6,
+        "Jalan Kolektor Primer",
+        2.0,
+        "Jaringan Jalur Kereta Api Antarkota",
+        1.4,
+        1.4,
+      ],
+    ];
+  return 1.2;
+}
+
 /**
  * Tambahkan lapisan SCOPE Kab. Banjarnegara:
  *  1. Mask — poligon menutup seluruh dunia KECUALI Banjarnegara (digelapkan).
@@ -126,6 +202,7 @@ export default function MapCanvas({ layers, visibility, searchTarget, onPick }: 
     // siap saat komponen mount. addScopeLayers() idempoten (dijaga getSource/
     // getLayer), jadi aman dipanggil berulang.
     const applyScope = () => {
+      if (!map.isStyleLoaded()) return;
       try {
         addScopeLayers(map);
       } catch (e) {
@@ -211,24 +288,14 @@ export default function MapCanvas({ layers, visibility, searchTarget, onPick }: 
       map.addSource(srcId, sourceForLayer(layer) as maplibregl.SourceSpecification);
 
       if (layer.source_type === "pmtiles") {
-        const isLine =
-          layer.id === "hydro_sungai" ||
-          layer.source_layer === "rivers" ||
-          layer.id === "admin_kec" ||
-          layer.id === "admin_desa" ||
-          layer.id === "pola_ruang";
+        const isLine = isLineLayer(layer);
         const basePaint: any = isLine
           ? {
               // Garis sungai = biru (#2563eb); batas administrasi = coklat/orange
-              // (#b45309); pola ruang RTRW = ungu (#7c3aed) — semuanya garis,
-              // tidak ada fill yang menutupi map.
-              "line-color":
-                layer.id === "admin_kec" || layer.id === "admin_desa"
-                  ? "#b45309"
-                  : layer.id === "pola_ruang"
-                    ? "#7c3aed"
-                    : "#2563eb",
-              "line-width": 1.2,
+              // (#b45309); pola ruang RTRW = ungu (#7c3aed); jaringan jalan =
+              // merah (#dc2626) — semuanya garis, tidak ada fill yang menutupi map.
+              "line-color": lineColorFor(layer),
+              "line-width": lineWidthFor(layer),
               "line-opacity": layer.default_opacity,
             }
           : {
@@ -269,7 +336,7 @@ export default function MapCanvas({ layers, visibility, searchTarget, onPick }: 
 
     // Pastikan scope layer ada (jika style belum siap saat mount) lalu taruh
     // garis batas kabupaten selalu di atas layer katalog.
-    if (!map.getLayer("bna-boundary-line")) {
+    if (!map.getLayer("bna-boundary-line") && map.isStyleLoaded()) {
       try {
         addScopeLayers(map);
       } catch (e) {
@@ -279,21 +346,27 @@ export default function MapCanvas({ layers, visibility, searchTarget, onPick }: 
     if (map.getLayer("bna-boundary-line")) map.moveLayer("bna-boundary-line");
     };
 
-    // Style belum selesai dimuat → tunggu sampai siap lalu daftar ulang.
-    if (!map.isStyleLoaded()) {
-      const onStyle = () => {
-        try {
-          registerCatalog(map);
-        } catch (e) {
-          console.error("catalog (after style):", e);
-        }
-      };
-      map.once("style.load", onStyle);
-      return () => {
-        map.off("style.load", onStyle);
-      };
+    // Daftarkan langsung (registerCatalog idempoten). Jangan bergantung pada
+    // event "style.load": event itu bisa sudah terlewat saat basemap masih
+    // memuat tile sehingga isStyleLoaded() false tetapi event tak akan fire lagi.
+    // Bila style belum selesai, coba lagi saat "style.load"/"idle" pertama.
+    const onStyle = () => {
+      try {
+        registerCatalog(map);
+      } catch (e) {
+        console.error("catalog (after style):", e);
+      }
+    };
+    map.on("style.load", onStyle);
+    map.once("idle", onStyle);
+    try {
+      registerCatalog(map);
+    } catch {
+      // style belum selesai dimuat → menunggu onStyle
     }
-    registerCatalog(map);
+    return () => {
+      map.off("style.load", onStyle);
+    };
   }, [layers]);
 
   // Terapkan toggle visibilitas & slider opacity dari panel Layer Peta
@@ -311,12 +384,7 @@ export default function MapCanvas({ layers, visibility, searchTarget, onPick }: 
 
       const op = visibility[`op_${layer.id}`];
       const opacity = typeof op === "number" ? op : layer.default_opacity;
-      const isLine =
-        layer.id === "hydro_sungai" ||
-        layer.source_layer === "rivers" ||
-        layer.id === "admin_kec" ||
-        layer.id === "admin_desa" ||
-        layer.id === "pola_ruang";
+      const isLine = isLineLayer(layer);
       map.setPaintProperty(
         layer.id,
         isLine

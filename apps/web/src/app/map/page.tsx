@@ -26,14 +26,9 @@ export default function MapPage() {
   // Muat katalog layer
   useEffect(() => {
     fetch("/api/layers")
-      .then((r) => {
-        console.log("API/LAYERS status:", r.status, r.headers.get("content-type"));
-        return r.json();
-      })
+      .then((r) => r.json())
       .then((data: MapLayer[]) => {
-        console.log("API/LAYERS data count:", data.length, "first:", data[0]?.id);
         const g = groupLayers(data);
-        console.log("GROUPED count:", g.length, g.map(x => `${x.name}:${x.layers.length}`));
         setGroups(g);
       })
       .catch((err) => {

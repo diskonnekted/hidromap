@@ -34,7 +34,7 @@ Seluruh stack dirancang **nol biaya berlangganan**: basemap vektor dari OpenFree
 - Relief 3D dengan `setTerrain` + terrain-RGB, pitch otomatis saat toggle DEM dibuka.
 - Peta **terkunci** ke wilayah Banjarnegara: `maxBounds`, mask poligon di luar kabupaten, dan garis batas kabupaten yang selalu tampil (tidak bisa dimatikan).
 - Semua layer katalog digambar sebagai `line`, bukan `fill`, sehingga basemap tidak pernah tertutup blok warna.
-- Warna dibedakan per jenis layer: sungai biru, batas kecamatan coklat, pola ruang ungu.
+- Warna dibedakan per jenis layer: sungai biru, batas administrasi coklat, pola ruang ungu, jaringan jalan merah (berjenjang menurut kelas `NAMOBJ`).
 - Layer raster diurutkan dua tahap (raster dulu, vektor kemudian) agar selalu berada di bawah garis.
 
 **Panel layer**
@@ -130,6 +130,7 @@ docs/                          catatan arsitektur dan inventaris data
 | Terrain & Topografi | Terrain / DEM 3D (GLO-30) | terrain-RGB + `setTerrain` | tidak |
 | Genangan Satelit | Historis Genangan Satelit | raster PNG | tidak |
 | Genangan Satelit | Frekuensi Genangan Sentinel-1 | raster PNG | tidak |
+| Jaringan Jalan | Ruas Jalan (SIMTARU) | PMTiles `roads` | ya |
 
 Garis batas kabupaten bukan baris katalog: ia dipasang langsung oleh `map-canvas.tsx` agar tidak bisa dimatikan. Katalog selebihnya dibaca dari tabel `map_layers`, jadi menambah layer cukup dengan menambah baris — tidak perlu menyentuh komponen peta.
 
@@ -170,7 +171,10 @@ python notebooks/00_prepare_boundary.py       # batas kabupaten + mask
 python notebooks/02_build_sqlite_and_tiles.py # GeoJSON → SQLite
 python notebooks/03_build_pmtiles.sh          # SQLite → PMTiles (perlu tippecanoe)
 python notebooks/04_assign_sub_das.py         # penugasan sub-DAS
+node apps/web/scripts/05_build_roads_pmtiles.mjs  # ruas jalan SIMTARU → PMTiles (tanpa tippecanoe)
 ```
+
+Layer `jalan` (PMTiles `roads`, zoom 8–14, 262 ruas dari `tataruang2/geojson/index/kab_transportasi.geojson`) dibangun **tanpa tippecanoe**: `geojson-vt` memotong garis menjadi tile MVT `{z}/{x}/{y}`, `vt-pbf` meng-encode tiap tile, lalu arsip PMTiles v3 (header, root directory Hilbert, metadata, tile data gzip) ditulis langsung oleh skrip tersebut. Garis jalan diwarnai berjenjang menurut properti `NAMOBJ` (Tol, Arteri Primer, Kolektor Primer, Lokal, serta Jalur Kereta Api Antarkota) dan menebal seiring zoom.
 
 Sumber ETL: `tataruang2/geojson` (SIMTARU). Raster dibangun oleh skrip Python terpisah menjadi PNG `{z}/{x}/{y}.png`, zoom 8–14, dipotong oleh alpha nodata. Raster boleh ditulis meski satu tile kosong, dan tile diberi padding 3 petak di tiap sisi, supaya tidak ada permintaan 404 saat peta dimiringkan.
 
